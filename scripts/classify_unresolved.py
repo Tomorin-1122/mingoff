@@ -57,6 +57,15 @@ TABLES = {
         },
         "default_kw": ["總兵", "副總兵", "參將", "遊擊", "協守", "分守"],
     },
+    "按察使": {
+        "unres": "vol4_anchashi_cbdb_unresolved.json",
+        "official": "official_anchashi.json",
+        "region_kw": {pr: [pr] for pr in
+                      ("北平", "山東", "山西", "河南", "陕西", "四川", "江西",
+                       "浙江", "福建", "廣東", "廣西", "湖廣", "雲南", "貴州",
+                       "交阯", "交趾")},
+        "default_kw": ["按察使"],
+    },
     "布政使": {
         "unres": "vol4_buzhengshi_cbdb_unresolved.json",
         "official": "official_buzhengshi.json",

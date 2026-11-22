@@ -316,6 +316,47 @@ TABLES: dict[str, dict] = {
             "周於德": {"id": 205516, "note": "CBDB 周于德(1538-)，於/于变体；段1555-1600 相容"},
         },
     },
+    "anchashi": {
+        "title": "提刑按察使年表",
+        "input": "official_anchashi.json",
+        "out_map": "vol4_anchashi_person_cbdb_v1.json",
+        "out_review": "vol4_anchashi_cbdb_unresolved.json",
+        "old_maps": ["vol4_anchashi_person_cbdb_v1.json"],
+        # CBDB 官名「提刑按察使司按察使/按察使」不含辖区——辖区证据走
+        # use_addr 地址并串 + career_hint 省名（副使/僉事不含「按察使」子串，
+        # 天然排除）
+        "office_hint": {pr: ["按察使"] for pr in
+                        ("北平", "山東", "山西", "河南", "陝西", "陕西", "四川",
+                         "江西", "湖廣", "浙江", "福建", "廣東", "廣西", "雲南",
+                         "貴州", "交阯", "交趾")},
+        "hint_fallback": ["按察使"],
+        "career_hint": {
+            **{pr: [pr, "".join(S2T.get(c, c) for c in pr)]
+               for pr in ("北平", "山東", "山西", "河南", "陕西", "四川", "江西",
+                          "浙江", "福建", "廣東", "廣西", "湖廣", "雲南", "貴州",
+                          "交阯", "交趾")},
+        },
+        "use_addr": True,
+        "keep_null": set(),
+        "manual": {
+            # 於/于 变体（布政使轮已裁决，同人在按察使表再现）
+            "侯於趙": {"id": 129248, "note": "CBDB 侯于趙(1536-1597)，於/于变体"},
+            "周於德": {"id": 205516, "note": "CBDB 周于德(1538-)，於/于变体"},
+            # 2026-11-22 跨表冲突 triage（多表双证优先；重出条让位）
+            "何鰲": {"id": 128463,
+                     "note": "段1543-44貴州在 128463(1497-1559) 窗内；287410(idx1498) 疑重出"},
+            "劉喬": {"id": 305290,
+                     "note": "湖廣按使1488→布政使1489-93 仕历连续（同 305290）；201108(1465-) 疑重出"},
+            "劉敷": {"id": 132920,
+                     "note": "段江西1466/福建1469-70 在 132920(1421-1502) 窗内；479749 无年代疑重出"},
+            "徐作": {"id": 204951,
+                     "note": "雲南按使1577→廣東布政1578→…→山西1592 链条合 204951(1540-)；530915 无年代疑重出"},
+            "劉璋": {"id": None,
+                     "note": "同名两代未分代：山西1498=67890(1429-1511)；四川1534-36=嘉靖间另一刘璋（67892 idx1436 两不符）——宁空"},
+            "戴書": {"id": 133411,
+                     "note": "貴州按使1530-32 窗合(1465-1533)；巡抚表1534 段取 503215 无年代——或同名两代/卒年存疑，待考"},
+        },
+    },
 }
 
 
@@ -528,10 +569,30 @@ def main() -> int:
     print(f"  任职记录 {sum(len(v) for v in postings.values())} 条 / 别名 {len(altnames)} 项 / "
           f"人名 {len(biog_by_name)} 项", flush=True)
 
+    # use_addr 表需要地址增强 postings（官名·地址并串，辖区 career 证据生效）；
+    # 未开启的表沿用原 postings（保证既有七表结果字节级不变）
+    need_addr = any(cfg.get("use_addr") for cfg in TABLES.values())
+    postings_addr = postings
+    if need_addr:
+        postings_addr = defaultdict(list)
+        for cpid, chn, fy, ly, ad in con.execute(
+                "select p.c_personid, o.c_office_chn, p.c_firstyear, p.c_lastyear, "
+                "a.c_name_chn from POSTED_TO_OFFICE_DATA p "
+                "join OFFICE_CODES o on o.c_office_id=p.c_office_id "
+                "left join POSTED_TO_ADDR_DATA pa on pa.c_personid=p.c_personid "
+                "  and pa.c_posting_id=p.c_posting_id "
+                "left join ADDR_CODES a on a.c_addr_id=pa.c_addr_id"):
+            fy2 = fy or 0
+            ly2 = ly if ly else (fy2 + 30 if fy2 else 9999)
+            postings_addr[cpid].append(
+                (chn + ("·" + ad if ad else ""), fy2, min(ly2, 9999)))
+        print(f"  地址增强任职 {sum(len(v) for v in postings_addr.values())} 条", flush=True)
+
     for key, cfg in TABLES.items():
         if args.table and key != args.table:
             continue
-        match_table(key, cfg, con, postings, altnames, biog_by_name, biog_by_id)
+        posts = postings_addr if cfg.get("use_addr") else postings
+        match_table(key, cfg, con, posts, altnames, biog_by_name, biog_by_id)
     return 0
 
 
