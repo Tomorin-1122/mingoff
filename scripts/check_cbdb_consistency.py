@@ -25,6 +25,8 @@ MAPS = {
     "总兵": "vol3_zongbing_person_cbdb_v1.json",
     "布政使": "vol4_buzhengshi_person_cbdb_v1.json",
     "按察使": "vol4_anchashi_person_cbdb_v1.json",
+    "中书省": "vol1_zhongshu_person_cbdb_v1.json",
+    "南京部院": "vol2_njbuyuan_person_cbdb_v1.json",
 }
 
 

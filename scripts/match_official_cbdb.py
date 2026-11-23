@@ -316,6 +316,28 @@ TABLES: dict[str, dict] = {
             "周於德": {"id": 205516, "note": "CBDB 周于德(1538-)，於/于变体；段1555-1600 相容"},
         },
     },
+    "zhongshu": {
+        "title": "中書省大臣年表",
+        "input": "official_zhongshu.json",
+        "out_map": "vol1_zhongshu_person_cbdb_v1.json",
+        "out_review": "vol1_zhongshu_cbdb_unresolved.json",
+        "old_maps": ["vol1_zhongshu_person_cbdb_v1.json"],
+        # CBDB 官名：中書省左丞相/中書省右丞相/中書省平章政事/中書省左丞/
+        # 中書省右丞/參知政事（元末明初人物，多带「中書省」前缀）
+        "office_hint": {
+            "左丞相": ["左丞相"], "右丞相": ["右丞相"],
+            "平章政事": ["平章政事", "平章"],
+            "左丞": ["左丞"], "右丞": ["右丞"],
+            "參知政事": ["參知政事", "参知政事"],
+        },
+        "hint_fallback": ["丞相", "平章政事", "參知政事", "左丞", "右丞"],
+        "career_hint": {
+            o: ["中書省", "中书省"] for o in
+            ("左丞相", "右丞相", "平章政事", "左丞", "右丞", "參知政事")
+        },
+        "keep_null": set(),
+        "manual": {},
+    },
     "anchashi": {
         "title": "提刑按察使年表",
         "input": "official_anchashi.json",
@@ -339,7 +361,7 @@ TABLES: dict[str, dict] = {
         "use_addr": True,
         "keep_null": set(),
         "manual": {
-            # 於/于 变体（布政使轮已裁决，同人在按察使表再现）
+            # 於/于 变体——按察使表专属（中书省人物无此问题）
             "侯於趙": {"id": 129248, "note": "CBDB 侯于趙(1536-1597)，於/于变体"},
             "周於德": {"id": 205516, "note": "CBDB 周于德(1538-)，於/于变体"},
             # 2026-11-22 跨表冲突 triage（多表双证优先；重出条让位）
@@ -355,6 +377,50 @@ TABLES: dict[str, dict] = {
                      "note": "同名两代未分代：山西1498=67890(1429-1511)；四川1534-36=嘉靖间另一刘璋（67892 idx1436 两不符）——宁空"},
             "戴書": {"id": 133411,
                      "note": "貴州按使1530-32 窗合(1465-1533)；巡抚表1534 段取 503215 无年代——或同名两代/卒年存疑，待考"},
+        },
+    },
+    "njbuyuan": {
+        "title": "部院大臣年表（南京）",
+        "input": "official_njbuyuan.json",
+        "out_map": "vol2_njbuyuan_person_cbdb_v1.json",
+        "out_review": "vol2_njbuyuan_cbdb_unresolved.json",
+        "old_maps": ["vol2_njbuyuan_person_cbdb_v1.json"],
+        # CBDB 不设「南京X部尚書」官名——南京任职记在地址（addr=南京，
+        # use_addr 并串「吏部尚書·南京」）；office_hint 只含官名本部，
+        # 南京 vs 京师同衙的区分靠 career_hint=南京 的 s_career + 生卒窗。
+        # 師逵66672/王恕62505/黃福30659 三锚实测全合（2026-11-22）。
+        "office_hint": {
+            "吏部": ["吏部尚書", "吏部尚书"],
+            "戶部": ["戶部尚書", "户部尚书"],
+            "禮部": ["禮部尚書", "礼部尚书"],
+            "兵部": ["兵部尚書", "兵部尚书"],
+            "刑部": ["刑部尚書", "刑部尚书"],
+            "工部": ["工部尚書", "工部尚书"],
+            "總督糧儲": ["總督南京糧儲", "總督糧儲", "總理糧儲"],
+            "都察院": ["右都御史", "左都御史"],
+        },
+        "hint_fallback": ["尚書", "右都御史", "左都御史", "總督南京糧儲"],
+        "career_hint": {
+            o: ["南京"] for o in
+            ("吏部", "戶部", "禮部", "兵部", "刑部", "工部", "總督糧儲", "都察院")
+        },
+        "use_addr": True,
+        "keep_null": set(),
+        "manual": {
+            # 2026-11-22 triage（实录/CBDB 任职证据留痕）
+            "周瑄": {"id": 66971,
+                     "note": "CBDB 66971(1407-1484) 南京刑部尚書 1469-1477（明實錄憲宗"
+                             "卷65）与我方刑部段全合；251106 疑重出条无日期让位；"
+                             "1465-69 右都御史=總督糧儲段亦合"},
+            "吳廷舉": {"id": 351654,
+                       "note": "351654 有都御史/尚書任职；128179 吳廷擧 空任职疑重出条"
+                               "（擧/舉异体）；明史卷201 南京右都御史"},
+            "張慎言": {"id": 347158,
+                       "note": "CBDB 347158/347159/347160 三重出条均无数据，取最小 id；"
+                               "明史卷275 崇祯间南京吏部尚书段 1640-44 合"},
+            "劉定國": {"id": 68437,
+                       "note": "68437 劉定國(卒1634) 段 1633-35 窗合；370329 实名「劉是」"
+                               "（altname 撞名）让位"},
         },
     },
 }
@@ -392,7 +458,9 @@ def match_table(key: str, cfg: dict, con: sqlite3.Connection,
                 postings: dict[int, list[tuple[str, int, int]]],
                 altnames: dict[str, set[int]],
                 biog_by_name: dict[str, list[tuple]],
-                biog_by_id: dict[int, tuple]) -> tuple[dict, list[dict]]:
+                biog_by_id: dict[int, tuple],
+                biog_by_name_simp: dict[str, list[tuple]] | None = None
+                ) -> tuple[dict, list[dict]]:
     doc = json.loads((DATA / cfg["input"]).read_text(encoding="utf-8"))
     by_pid: dict[str, dict] = {}
     for t in doc["tenures"]:
@@ -452,8 +520,9 @@ def match_table(key: str, cfg: dict, con: sqlite3.Connection,
         e = by_pid[pid]
         name, (lo, hi), offices = e["person"], e["span"], e["offices"]
         qname = t2s_norm(name)
-        cands = {r[0]: r[1:] for r in
-                 biog_by_name.get(name, []) + biog_by_name.get(qname, [])}
+        cand_rows = (biog_by_name.get(name, []) + biog_by_name.get(qname, [])
+                     + (biog_by_name_simp.get(qname, []) if biog_by_name_simp else []))
+        cands = {r[0]: r[1:] for r in cand_rows}
         for cpid in (altnames.get(name, set()) | altnames.get(qname, set())):
             if cpid in cands:
                 continue
@@ -559,15 +628,21 @@ def main() -> int:
             altnames[alt].add(cpid)
     # BIOG_MAIN 也一次全扫进内存（c_name_chn 无索引，逐候选查询 = 每次全表扫 66 万行）
     biog_by_name: dict[str, list[tuple]] = defaultdict(list)
+    biog_by_name_simp: dict[str, list[tuple]] = defaultdict(list)
     biog_by_id: dict[int, tuple] = {}
     for cpid, cn, b, d, iy in con.execute(
             "select c_personid, c_name_chn, c_birthyear, c_deathyear, c_index_year "
             "from BIOG_MAIN"):
         row = (cn, b, d, iy)
         biog_by_name[cn].append((cpid,) + row)
+        # 简体键副索引：查侧繁简同形字（台/臺、于/於、岳/嶽 等）只在本方
+        # 归一，CBDB 侧原字形不落 t2s——尹台 查 尹臺 型失败由此修复
+        simp = t2s_norm(cn)
+        if simp != cn:
+            biog_by_name_simp[simp].append((cpid,) + row)
         biog_by_id[cpid] = row
     print(f"  任职记录 {sum(len(v) for v in postings.values())} 条 / 别名 {len(altnames)} 项 / "
-          f"人名 {len(biog_by_name)} 项", flush=True)
+          f"人名 {len(biog_by_name)} 项 / 简体键 {len(biog_by_name_simp)} 项", flush=True)
 
     # use_addr 表需要地址增强 postings（官名·地址并串，辖区 career 证据生效）；
     # 未开启的表沿用原 postings（保证既有七表结果字节级不变）
@@ -592,7 +667,8 @@ def main() -> int:
         if args.table and key != args.table:
             continue
         posts = postings_addr if cfg.get("use_addr") else postings
-        match_table(key, cfg, con, posts, altnames, biog_by_name, biog_by_id)
+        match_table(key, cfg, con, posts, altnames, biog_by_name,
+                    biog_by_id, biog_by_name_simp)
     return 0
 
 
