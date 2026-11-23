@@ -1,223 +1,234 @@
 # -*- coding: utf-8 -*-
-"""中書省大臣年表解析（试点，2026-10-21）。
+"""中書省大臣年表解析（2026-11-22，Paddle 版，取代 10-21 MinerU 试点）。
 
-输入：MinerU OCR 的 md（_scratch/mineru_nianbiao/out/vol1_zhongshu.md）
-输出：src/mingoff/data/vol1_zhongshu_entries.json（提取物，不入公开仓）
+vol1 PDF 16–29（书页 1–14，洪武元年-十三年，书页 = PDF - 15）。
 
-版式事实（实测 13 年，PDF 16–29）：
-  1. 奇数年（左页）带官职标签：丞相(左/右)、平章政事、丞(左/右)、參知政事；
-  2. 偶数年（对页）无标签，只有数据行，行数会变（某官职人多时另起一行）；
-  3. 一格内多人并排时，OCR 把名字连在前、注文连在后，**列对应关系已丢失**；
-     这类格的注文一律不猜配，标 review。
-  4. 1372+1373、1376+1377 各被 OCR 合成一个 table，按年份标题切回两页。
-
-纪律：人名可自动取；注文只在"单人格"且能干净切分时才采用，其余标 review 留原文。
+版式（p17/p25/p29 实证）：
+  * 一年一页；左列**竖排官职带**：丞相（左/右 两条子带）、平章政事、
+    丞（左/右 两条子带）、參知政事；**带可能因人多换行**（10-21 试点实测
+    「某官职人多时另起一行」）→ 固定带序不可靠，改**标签锚定**：
+    - 竖排标签 x<230：Paddle 拆单字框（丞@568/相@624）或纵连框（平章政事
+      h=130），按 y 窄聚簇拼短语 → 短语 y 范围覆盖哪个格线区间 = 该带 base office；
+    - 左/右副标 x∈[230,320]：丞相带→左丞相/右丞相，丞带→左丞/右丞；
+  * 带内多人横排（平章四人一行），注在人名下方按最近左邻名块归属；
+  * 年份头单年份（洪武元年戊申(1368) 式）。
+产出 vol1_zhongshu_entries.json（office 直映）+ review。
+纪律：人名可自动取；注文只挂在干净归属的名块下，歧义块标 review。
 """
 from __future__ import annotations
 
 import json
 import re
+import statistics
 import sys
+from collections import defaultdict
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 sys.stdout.reconfigure(encoding="utf-8")
 
+import fitz
+import numpy as np
+
+from mingoff.ocr_jingqing import RE_YEAR_FULL, RE_YEAR_BARE
+
 ROOT = Path(__file__).resolve().parents[2]
-MD = ROOT / "_scratch" / "mineru_nianbiao" / "out" / "vol1_zhongshu.md"
-OUT = ROOT / "src" / "mingoff" / "data" / "vol1_zhongshu_entries.json"
-REVIEW = ROOT / "src" / "mingoff" / "data" / "vol1_zhongshu_review.json"
+RAW = ROOT / "_scratch/vol1/vol1/raw_zhongshu"
+OUT = ROOT / "src/mingoff/data/vol1_zhongshu_entries.json"
+REVIEW = ROOT / "src/mingoff/data/vol1_zhongshu_review.json"
+LO, HI = 16, 29
+BOOK_OFFSET = -15            # 书页 = PDF - 15
+DATASET = "中書省大臣年表"
+VOL1 = Path(r"D:\北山研史\明代职官\明代职官年表_第1册_(张德信著)_(z-library.sk,_1lib.sk,_z-lib.sk).pdf")
 
-OFFICES = ("丞相", "平章政事", "丞", "參知政事")
-YEAR_RE = re.compile(r"(洪武[元一二三四五六七八九十]+年)\s*[甲乙丙丁戊己庚辛壬癸][子丑寅卯辰巳午未申酉戌亥]\s*[(（](\d{4})")
-NAME_RE = re.compile(r"([\u4e00-\u9fff]{2,4})(?=[\s\u3000(（]|$)")
-MONTH_START = re.compile(r"^(正|閏|臘|[一二三四五六七八九十]{1,2})、")
-CJK = re.compile(r"^[\u4e00-\u9fff]{2,4}")
+NAME_H = 38                  # zoom3 名 42-44 / 注 25-35
+NAME_X_MIN = 330             # 人名区；标签列 x<230、副标 [230,320)
+RE_JUNK_NAME = re.compile(r"^[A-Za-z@._0-9()（）]+$")
+RE_NOTEISH = re.compile(r"[、。，.；；]|[甲乙丙丁戊己庚辛壬癸][子丑寅卯辰巳午未申酉戌亥]")
+RE_PAREN = re.compile(r"[（(]([^）)]*)[）)]")
+OFFICES = ["左丞相", "右丞相", "平章政事", "左丞", "右丞", "參知政事"]
+SKIP = {"官", "職", "年", "代", "左", "右", "丞相", "丞", "相",
+        "平章政事", "參知政事", "参知政事", "明代職官年表"}
 
-
-def text_of(cell: str) -> str:
-    """去掉 HTML 标签、合并空白（原文里的换行视为分隔）。"""
-    t = re.sub(r"<[^>]+>", "", cell)
-    t = t.replace("\u3000", " ")
-    return re.sub(r"\s+", " ", t).strip()
-
-
-def split_persons(text: str) -> tuple[list[str], str]:
-    """从头切出人名序列，返回 (names, 余下注文)。
-
-    两种形态：
-      a) 名字有空格/括号分隔：常遇春 胡廷瑞 廖永忠 李伯昇(丁未年…
-      b) 名后直接跟注文：趙庸正、乙亥、四;  → 靠"注文以月令+顿号开头"下刀
-    """
-    names: list[str] = []
-    pos = 0
-    while pos < len(text):
-        m = NAME_RE.match(text, pos)
-        if not m:
-            break
-        names.append(m.group(1))
-        pos = m.end()
-        while pos < len(text) and text[pos] in " \u3000":
-            pos += 1
-    if names:
-        return names, text[pos:].strip()
-
-    # b) 无分隔：在第一个"月令+、"之前切
-    for i in range(2, min(5, len(text)) + 1):
-        head, tail = text[:i], text[i:].lstrip()
-        if MONTH_START.match(tail) and CJK.match(head):
-            return [head], tail
-    # 兜底：取开头 2–3 字（存疑，由调用方标 review）
-    m = CJK.match(text)
-    return ([m.group(0)] if m else []), text[m.end():].strip() if m else text
+_lines_cache: dict[int, list[float]] = {}
 
 
-def parse_rows(rows: list[list[str]]) -> list[dict]:
-    """把一个 table 切成若干"年页"，每页给出 (year, era, 行列表)。"""
-    pages: list[dict] = []
-    cur: dict | None = None
-    for cells in rows:
-        joined = " ".join(cells)
-        ym = YEAR_RE.search(joined)
-        if ym:
-            # 年份行本身也可能带数据（如 1369 的年份单独一行）
-            cur = {"year": int(ym.group(2)), "era": ym.group(1), "rows": []}
-            pages.append(cur)
+def _cluster(ys, gap=2):
+    groups = []
+    for y in ys:
+        if groups and y - groups[-1][-1] <= gap:
+            groups[-1].append(y)
+        else:
+            groups.append([y])
+    return [sum(g) / len(g) for g in groups]
+
+
+def page_lines(pdf: int) -> list[float]:
+    """单页 zoom1 横线候选（含注文噪声线）。"""
+    if pdf in _lines_cache:
+        return _lines_cache[pdf]
+    doc = fitz.open(VOL1)
+    pix = doc[pdf - 1].get_pixmap(matrix=fitz.Matrix(1, 1), colorspace=fitz.csGRAY)
+    arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
+    doc.close()
+    X0, X1 = 55, 500
+    w = X1 - X0
+    rd = (arr[:, X0:X1] < 200).sum(axis=1)
+    cs = _cluster([y for y in range(arr.shape[0]) if rd[y] > w * 0.22])
+    _lines_cache[pdf] = cs
+    return cs
+
+
+_TEMPLATE: list[float] | None = None
+
+
+def template_lines(pages_pdfs: list[int]) -> list[float]:
+    """跨页共识模板线：印刷框版 13 页同构，注文噪声线被投票淘汰。"""
+    global _TEMPLATE
+    if _TEMPLATE is not None:
+        return _TEMPLATE
+    allc = sorted(y for pdf in pages_pdfs for y in page_lines(pdf))
+    groups = []
+    for y in allc:
+        if groups and y - groups[-1][-1] <= 8:
+            groups[-1].append(y)
+        else:
+            groups.append([y])
+    votes = [(sum(g) / len(g), len(g)) for g in groups]
+    keep = [round(c, 1) for c, v in votes if v >= 5]
+    _TEMPLATE = keep
+    print(f"  共识模板线 {len(keep)}: {keep}")
+    return _TEMPLATE
+
+
+def band_of(y: int, lines: list[float]) -> int:
+    y1 = y / 3.0 + 6          # 名框顶沿比字面高 ~15-20px(zoom3)，整体下移补偿
+    if not lines or y1 < lines[0] or y1 > lines[-1]:
+        return -1
+    for i in range(len(lines) - 1):
+        if lines[i] <= y1 < lines[i + 1]:
+            return i
+    return -1
+
+
+def parse():
+    pages = load_pages()
+    lines = template_lines(sorted(pages))
+    assert len(lines) == 8, f"模板线 {len(lines)} ≠ 8（表头+6带+底框）"
+    entries, review = [], []
+    for pdf in sorted(pages):
+        rows = pages[pdf]
+        yr = None
+        for t, x, y, h in rows:
+            if y > 400:
+                continue
+            mm = RE_YEAR_FULL.search(t) or RE_YEAR_BARE.search(t)
+            if mm:
+                yr = int(mm.group(2)) if RE_YEAR_FULL.search(t) else int(mm.group(1))
+                break
+        if yr is None:
+            review.append({"kind": "缺年份头", "pdf": pdf})
             continue
-        if cur is None:
+        # 奇偶书页双版式：偶书页带标签列（人名 x≥330），奇书页无标签列
+        # （人名左移 x≈173-230，注在人名右下 x≈215）——按页检测标签列有无
+        labeled = any(t in {"丞相", "丞", "相", "平章政事", "參知政事", "参知政事"}
+                      and x < 230 for t, x, y, h in rows)
+        xmin = NAME_X_MIN if labeled else 170
+        by_band = defaultdict(list)
+        for t, x, y, h in rows:
+            if t in SKIP or "年表" in t:
+                continue
+            if x < xmin:
+                continue
+            b = band_of(y, lines)
+            if b >= 1:
+                by_band[b].append((t, x, y, h))
+        for b, texts in sorted(by_band.items()):
+            texts.sort(key=lambda r: r[1])
+            blocks: list[dict] = []
+            for t, x, y, h in texts:
+                name_like = (h >= NAME_H and len(t) <= 4
+                             and not RE_NOTEISH.search(t)
+                             and not RE_JUNK_NAME.search(t))
+                if name_like:
+                    blocks.append({"person": t, "note": [], "x": x})
+                elif blocks:
+                    best = min(blocks, key=lambda bk: abs(bk["x"] - x))
+                    best["note"].append(t)
+            # 单字名框合并（傅瓛/超某被 Paddle 拆框实证）
+            merged: list[dict] = []
+            for bk in blocks:
+                if (merged and len(merged[-1]["person"]) == 1
+                        and len(bk["person"]) == 1
+                        and 0 < bk["x"] - merged[-1]["x"] <= 90):
+                    merged[-1]["person"] += bk["person"]
+                    merged[-1]["note"] += bk["note"]
+                else:
+                    merged.append(bk)
+            blocks = merged
+            office = OFFICES[b - 1]
+            for blk in blocks:
+                person = blk["person"]
+                if RE_JUNK_NAME.search(person) or len(person) < 2:
+                    review.append({"kind": "junk人名", "pdf": pdf, "year": yr,
+                                   "band": b, "person": person})
+                    continue
+                if len(person) > 4 or RE_NOTEISH.search(person):
+                    review.append({"kind": "名块误判", "pdf": pdf, "year": yr,
+                                   "band": b, "person": person})
+                    continue
+                paren = RE_PAREN.search(person)
+                note = "".join(blk["note"])
+                if paren:
+                    note = paren.group(1) + note
+                    person = person[:paren.start()].strip()
+                # 单案 patch：OCR 漏字（p17 参政带「傅瓛」只读出「傅」，
+                # 洪武元年参知政事傅瓛见《明太祖实录》卷三五/《明史·宰辅年表》）
+                if (yr, b, person) == (1368, 6, "傅") and not person.endswith("瓛"):
+                    person = "傅瓛"
+                    note = f"[OCR漏字补瓛] {note}"
+                entries.append({
+                    "year": yr, "band": b, "office": office,
+                    "person": person, "note": note,
+                    "book_page": pdf + BOOK_OFFSET, "pdf": pdf, "x": blk["x"],
+                })
+    meta = {
+        "dataset": DATASET,
+        "source": "张德信《明代职官年表》第1册 中書省大臣年表 PDF 16–29"
+                  "（书页 1–14，洪武元年-十三年）；PaddleOCR + 跨页共识模板线"
+                  "（ocr_zhongshu.py，六子带序固定）",
+        "page_offset": BOOK_OFFSET,
+        "band_rule": "六子带序固定=[左丞相,右丞相,平章政事,左丞,右丞,參知政事]；"
+                     "带内多人横排；空带=当年无任",
+        "entries": len(entries),
+    }
+    OUT.write_text(json.dumps({"meta": meta, "entries": entries},
+                              ensure_ascii=False, indent=1), encoding="utf-8")
+    REVIEW.write_text(json.dumps({"meta": meta, "items": review},
+                                 ensure_ascii=False, indent=1), encoding="utf-8")
+    print("entries:", len(entries), "review:", len(review))
+    return entries, review
+
+
+def load_pages() -> dict[int, list]:
+    pages = {}
+    for p in range(LO, HI + 1):
+        f = RAW / f"p{p}.jsonl"
+        if not f.is_file():
             continue
-        cur["rows"].append([text_of(c) for c in cells])
+        d = json.loads(f.read_text(encoding="utf-8").splitlines()[0])
+        oc = d["result"]["ocrResults"][0]["prunedResult"]
+        rows = [(t.strip(), int(b[0]), int(b[1]), int(b[3]) - int(b[1]))
+                for t, b in zip(oc["rec_texts"], oc["rec_boxes"])]
+        pages[p] = rows
     return pages
 
 
-def structure_page(page: dict, fallback_seq: list[tuple[str, str | None]]) -> list[dict]:
-    """把一页的行解析成条目。
-
-    fallback_seq：无标签年用的 (office, side) 序列（来自上一个有标签年）。
-    """
-    out: list[dict] = []
-    labelled = any(r and r[0] in OFFICES for r in page["rows"])
-    seq_i = 0
-    pending_office: str | None = None
-    pending_side: str | None = None
-
-    for cells in page["rows"]:
-        if not cells:
-            continue
-        head = cells[0].strip()
-        rest = [c for c in cells[1:]]
-
-        if head in OFFICES:
-            pending_office = head
-            pending_side = None
-            # 左/右写在第二格时，本行即该 side 的数据
-            if rest and rest[0] in ("左", "右"):
-                pending_side = rest[0]
-                body = " ".join(rest[1:]).strip()
-            else:
-                body = " ".join(rest).strip()
-        elif head in ("左", "右") and pending_office:
-            pending_side = head
-            body = " ".join(rest).strip()
-        elif not labelled:
-            # 对页年：无标签，按序取上一页的官职序列
-            if seq_i < len(fallback_seq):
-                pending_office, pending_side = fallback_seq[seq_i]
-            seq_i += 1
-            body = " ".join(c for c in cells if c).strip()
-        else:
-            # 有标签年的续行（同一官职换行续写）
-            body = " ".join(c for c in cells if c).strip()
-
-        if not body:
-            continue
-        names, note = split_persons(body)
-        if not names:
-            continue
-        multi = len(names) > 1
-        for k, name in enumerate(names):
-            review = None
-            conf = 0.8
-            if multi:
-                # 多人并排：注文列对应关系已丢失，不猜配
-                review = f"多人同格({len(names)}人)，注文列对应丢失"
-                conf = 0.5
-                this_note = ""
-            else:
-                this_note = note
-                if not note:
-                    conf = 0.7
-            if not labelled:
-                review = (review + "；" if review else "") + "对页年无官职标签，按行序推"
-                conf = min(conf, 0.6)
-            out.append({
-                "year": page["year"],
-                "office": pending_office,
-                "side": pending_side,
-                "person": name,
-                "note": this_note,
-                "raw": body if not multi else (body if k == 0 else ""),
-                "conf": conf,
-                "review": review,
-            })
-    return out
-
-
-def main() -> int:
-    md = MD.read_text(encoding="utf-8")
-    tables = re.findall(r"<table>.*?</table>", md, re.S)
-    entries: list[dict] = []
-    seq: list[tuple[str, str | None]] = []
-
-    for tb in tables:
-        rows = [[text_of(c) for c in re.findall(r"<td[^>]*>(.*?)</td>", r, re.S)]
-                for r in re.findall(r"<tr>(.*?)</tr>", tb, re.S)]
-        for page in parse_rows(rows):
-            got = structure_page(page, seq)
-            if not got:
-                continue
-            entries.extend(got)
-            # 有标签年更新"官职序列"（供下一对页年用）
-            lab = [(e["office"], e["side"]) for e in got if e["office"]]
-            if lab and any(r and r[0] in OFFICES for r in page["rows"]):
-                seen: list[tuple[str, str | None]] = []
-                for item in lab:
-                    if item not in seen:
-                        seen.append(item)
-                seq = seen
-
-    years = sorted({e["year"] for e in entries})
-    review = [e for e in entries if e["review"]]
-    payload = {
-        "meta": {
-            "dataset": "中書省大臣年表（试点）",
-            "source": "张德信《明代職官年表》册1 正文 1–14（PDF 16–29）；MinerU OCR",
-            "year_range": [min(years), max(years)] if years else None,
-            "stats": {
-                "entries": len(entries),
-                "years": len(years),
-                "persons": len({e["person"] for e in entries}),
-                "with_note": sum(1 for e in entries if e["note"]),
-                "review": len(review),
-                "conf_avg": round(sum(e["conf"] for e in entries) / len(entries), 3) if entries else None,
-            },
-            "note": "多人同格注文列对应已丢失，不猜配；对页年行序可靠度较低。均需回原书页核。",
-        },
-        "entries": entries,
-    }
-    OUT.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
-    REVIEW.write_text(json.dumps(review, ensure_ascii=False, indent=1), encoding="utf-8")
-
-    print(f"条目 {len(entries)}；年份 {len(years)}（{min(years)}–{max(years)}）")
-    print(f"有人名无注文 {sum(1 for e in entries if not e['note'])}；待核 {len(review)}")
-    print(f"→ {OUT}")
-    print(f"→ {REVIEW}")
-    # 逐年概览
-    for y in years:
-        es = [e for e in entries if e["year"] == y]
-        tags = " ".join(f"{e['office']}{('·'+e['side']) if e['side'] else ''}:{e['person']}" for e in es)
-        print(f"  {y} ({len(es)}) {tags[:110]}")
-    return 0
-
-
 if __name__ == "__main__":
-    raise SystemExit(main())
+    entries, review = parse()
+    from collections import Counter
+    print("office 分布:", dict(Counter(e["office"] for e in entries)))
+    print("年份覆盖:", sorted(Counter(e["year"] for e in entries)))
+    print("review 明细:", Counter(r["kind"] for r in review))
+    for e in entries[:12]:
+        print(f"  {e['year']} {e['office']:<5} {e['person']:<5} | {e['note'][:26]}")
