@@ -9,7 +9,10 @@ official_njbuyuan 同构适配（八衙带、六部一带不分左右侍）：
   * 注文月份走 official_buyuan._start_month/_leave（「兵右侍改」「遷南右都」式）；
   * D-01 同名分代、gap 合并、D15 截断（1644/3；1645 弘光条目剔除）；
   * 1599 = 原书与 1600 双栏同页（p662），解析层已按竖分栏拆半归属；
-  * CBDB 映射文件未建（初步整理轮），全部 NULL——宁空勿误挂。
+  * CBDB 映射（match_official_cbdb njshilang 配置）：CBDB 无「南京X部侍郎」官名
+    记地址（use_addr+career_hint=南京），office_hint 用左右侍全名；
+    单字名 9 人 glue NAME_FIXES 三方证归一（軒輗/董鉞/呂獻/呂柟/王軏/王爌/張鉞/
+    林燫/徐栻），張(1544)/沈(1618-20) 实录占位字形不可编码 manual-null 宁空。
 纪律不变：NULL≠0、不臆造、段可溯源。
 """
 from __future__ import annotations
@@ -240,8 +243,9 @@ def export_njshilang() -> dict:
             "band_rule": "七带[吏部..都察院](1421-1470)→八带+提督操江(1471-)；"
                          "六部一带不分左右侍（office=部名侍郎，左右见注文）；"
                          "都察院带=右副都/右僉都副职混列；行带列出当年在任者全员；"
-                         "1599 与 1600 双栏同页（p662 竖分栏拆半）；CBDB 映射"
-                         "未建（初步整理轮），全部 NULL",
+                         "1599 与 1600 双栏同页（p662 竖分栏拆半）；CBDB 对齐"
+                         "（CBDB 无南京官名记地址 use_addr；单字名 9 人 15 行"
+                         "三方证归一，張/沈 实录占位字形宁空）",
             "stats": stats,
             "review_note": "单字名/孤注/结构体检 review 见 vol2_njshilang_review.json",
         },

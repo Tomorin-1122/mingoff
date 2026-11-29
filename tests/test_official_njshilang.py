@@ -8,7 +8,8 @@
     明史卒于南京刑部尚书任）；
   * 董鉞：禮部侍郎 1493-1500 → 大臣表工部段「南禮左侍遷」互证；
   * 1599 与 1600 双栏同页（p662），拆半后各自成带；
-  * CBDB 映射未建（初步整理轮），全部 NULL。
+  * CBDB 对齐轮（2026-11-29）：单字名 9 人 NAME_FIX 三方证归一；張(1544)/
+    沈(1618-20) 实录占位字形不可编码 manual-null；实体对齐 488/674。
 """
 import json
 from pathlib import Path
@@ -89,13 +90,14 @@ def test_zhao_zhenji(tenures):
     assert ts[0]["end_year"] == 1559, ts
 
 
-def test_dong_single_char_pending(tenures):
-    """董（鉞）：禮部侍郎 1493-1500 单字名待考据（大臣表工部段「南禮左侍遷」
-    互证其人；初步整理轮保留原样，NAME_FIX 留 CBDB 轮）。"""
-    ts = [t for t in by_person(tenures, "董") if t["office"] == "禮部侍郎"]
+def test_dong_single_char_repaired(tenures):
+    """董（鉞）：禮部侍郎 1493-1500，NAME_FIX 三方证归一「董鉞」（p559 10x +
+    大臣表工部段「南禮左侍遷」互证），CBDB 300886 era-unique。"""
+    ts = [t for t in by_person(tenures, "董鉞") if t["office"] == "禮部侍郎"]
     assert ts and ts[0]["start_year"] == 1493, ts
     assert ts[0]["end_year"] == 1500, ts
-    assert ts[0].get("cbdb_id") is None
+    assert ts[0].get("cbdb_id") == 300886, ts[0]
+    assert not by_person(tenures, "董"), "单字「董」应已全部归一"
 
 
 def test_double_year_page_1599_1600(tenures):
@@ -128,6 +130,15 @@ def test_no_overlap_same_person_office(tenures):
                 (a["person"], a["office"], a["end_year"], b["start_year"])
 
 
-def test_cbdb_null_preliminary(tenures):
-    """初步整理轮：CBDB 映射未建，全部 NULL（宁空勿误挂）。"""
-    assert all(t.get("cbdb_id") is None for t in tenures)
+def test_cbdb_alignment_built(tenures):
+    """CBDB 对齐轮（2026-11-29）：实体 488/674 对齐；張(1544)/沈(1618-20)
+    实录占位字形（張＜羽惠＞/沈＜氵隺＞）不可编码 manual-null 宁空；
+    除这两人外不得残留单字名（宁空勿误挂纪律）。"""
+    ali = [t for t in tenures if t.get("cbdb_id")]
+    assert len(ali) / len(tenures) >= 0.60, (len(ali), len(tenures))
+    for name, office, sy in (("張", "戶部侍郎", 1544), ("沈", "禮部侍郎", 1618)):
+        ts = [t for t in tenures if t["person"] == name
+              and t["office"] == office and t["start_year"] == sy]
+        assert ts and all(t.get("cbdb_id") is None for t in ts), ts
+    single = {t["person"] for t in tenures if len(t["person"]) == 1}
+    assert single == {"張", "沈"}, single
